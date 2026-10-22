@@ -85,8 +85,19 @@ async def back_to_categories(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("root_"))
 async def show_subcategories(callback: CallbackQuery):
-    """Показати підкатегорії (бренди) кореневої категорії."""
+    """Показати підкатегорії (бренди) кореневої категорії.
+
+    Якщо у кореневої категорії немає підкатегорій-брендів (всі товари
+    прив'язані в Poster напряму до кореня) — пропустити екран-заглушку
+    "Інше" і одразу показати товари (callback.data однаково парситься
+    show_products, бо обидва мають вигляд {prefix}_{id}).
+    """
     root_id = int(callback.data.split("_")[1])
+
+    if not SUBCATEGORIES.get(root_id):
+        await show_products(callback)
+        return
+
     name = ROOT_CATEGORIES.get(root_id, "")
     await callback.message.edit_text(
         f"📁 {name}\nОберіть підкатегорію:",

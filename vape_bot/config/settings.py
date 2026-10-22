@@ -42,6 +42,8 @@ ROOT_CATEGORIES = {
     7: "Комплектуючі",
     23: "Набори",
     37: "SHISHA",
+    48: "Тютюн Вугілля Мундштуки",
+    49: "Кальяни | Аксесуари",
 }
 
 SUBCATEGORIES = {
@@ -85,6 +87,7 @@ SUBCATEGORIES = {
         33: "Бустер",
         43: "Troublemaker",
         45: "InBottle(органіка)",
+        47: "ElfliQ",
     },
     # SHISHA (id:37)
     37: {

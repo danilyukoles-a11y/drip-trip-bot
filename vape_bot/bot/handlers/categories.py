@@ -6,36 +6,19 @@ from aiogram.types import CallbackQuery, Message
 from vape_bot.bot.keyboards.inline import (
     after_add_cart_kb,
     categories_kb,
+    category_callback,
+    category_kb,
     modifications_kb,
     product_card_kb,
     products_kb,
-    subcategories_kb,
-    subcategories_l3_kb,
+    stocked_children,
 )
-from vape_bot.config.settings import ROOT_CATEGORIES, SUBCATEGORIES, SUBCATEGORIES_L3
+from vape_bot.config.settings import PRODUCTS_PER_PAGE
 from vape_bot.database.cart import add_to_cart, get_cart_total
 from vape_bot.database.users import get_or_create_user
 from vape_bot.services.poster import poster_cache
 
 router = Router()
-
-
-def _find_category_path(category_id: int) -> list[str]:
-    """Знайти шлях від кореня до категорії: ["Pod-системи", "Vaporesso"]."""
-    # L3
-    for parent_id, l3_subs in SUBCATEGORIES_L3.items():
-        if category_id in l3_subs:
-            for root_id, subs in SUBCATEGORIES.items():
-                if parent_id in subs:
-                    return [ROOT_CATEGORIES[root_id], subs[parent_id], l3_subs[category_id]]
-    # L2
-    for root_id, subs in SUBCATEGORIES.items():
-        if category_id in subs:
-            return [ROOT_CATEGORIES[root_id], subs[category_id]]
-    # Root
-    if category_id in ROOT_CATEGORIES:
-        return [ROOT_CATEGORIES[category_id]]
-    return [str(category_id)]
 
 
 def _breadcrumb(category_id: int, suffix: str = "") -> str:
@@ -44,7 +27,7 @@ def _breadcrumb(category_id: int, suffix: str = "") -> str:
     Приклад: 📁 Pod-системи
              ╰── 📁 Vaporesso (Стор. 1/5):
     """
-    path = _find_category_path(category_id)
+    path = poster_cache.categories.path(category_id)
     lines = [f"📁 {path[0]}"]
     for i, name in enumerate(path[1:], 1):
         indent = "    " * (i - 1)
@@ -60,7 +43,7 @@ def _product_breadcrumb(category_id: int, product_name: str) -> str:
              ╰── 📁 Vaporesso
                  ╰── Vaporesso Xros 5 Mini
     """
-    path = _find_category_path(category_id)
+    path = poster_cache.categories.path(category_id)
     lines = [f"📁 {path[0]}"]
     for i, name in enumerate(path[1:], 1):
         indent = "    " * (i - 1)
@@ -83,112 +66,79 @@ async def back_to_categories(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("root_"))
-async def show_subcategories(callback: CallbackQuery):
-    """Показати підкатегорії (бренди) кореневої категорії.
+async def _show_missing_category(callback: CallbackQuery):
+    """Стара кнопка категорії, якої вже нема: алерт і актуальне меню."""
+    await callback.answer("Цієї категорії вже немає", show_alert=True)
+    await callback.message.edit_text("Оберіть категорію:", reply_markup=categories_kb())
 
-    Якщо у кореневої категорії немає підкатегорій-брендів (всі товари
-    прив'язані в Poster напряму до кореня) — пропустити екран-заглушку
-    "Інше" і одразу показати товари (callback.data однаково парситься
-    show_products, бо обидва мають вигляд {prefix}_{id}).
-    """
-    root_id = int(callback.data.split("_")[1])
 
-    if not SUBCATEGORIES.get(root_id):
-        await show_products(callback)
+async def _show_products(callback: CallbackQuery, category_id: int, page: int):
+    """Список товарів, прив'язаних прямо до категорії (тільки в наявності)."""
+    if not poster_cache.categories.exists(category_id):
+        await _show_missing_category(callback)
         return
-
-    name = ROOT_CATEGORIES.get(root_id, "")
-    await callback.message.edit_text(
-        f"📁 {name}\nОберіть підкатегорію:",
-        reply_markup=subcategories_kb(root_id),
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("sub_"))
-async def show_products(callback: CallbackQuery):
-    """Показати товари підкатегорії або L3 підкатегорії."""
-    sub_id = int(callback.data.split("_")[1])
-
-    # Перевірити чи це L3 категорія (має підкатегорії)
-    l3_kb = subcategories_l3_kb(sub_id)
-    if l3_kb:
-        await callback.message.edit_text(
-            _breadcrumb(sub_id) + "\nОберіть підкатегорію:",
-            reply_markup=l3_kb,
-        )
-        await callback.answer()
-        return
-
-    # Знайти назву категорії та parent для кнопки "назад"
-    name = str(sub_id)
-    parent_callback = "back_categories"
-    for root_id, subs in SUBCATEGORIES.items():
-        if sub_id in subs:
-            name = subs[sub_id]
-            parent_callback = f"root_{root_id}"
-            break
-    # Може бути L3
-    for parent_id, l3_subs in SUBCATEGORIES_L3.items():
-        if sub_id in l3_subs:
-            name = l3_subs[sub_id]
-            parent_callback = f"sub_{parent_id}"
-            break
-
-    products = [
-        p for p in poster_cache.get_products_by_category(sub_id)
-        if p.get("stock", 0) > 0
-    ]
-
-    if not products:
-        await callback.message.edit_text(
-            _breadcrumb(sub_id) + "\n\nТоварів не знайдено.",
-            reply_markup=products_kb([], 0, sub_id, parent_callback),
-        )
-        await callback.answer()
-        return
-
-    total_pages = max(1, (len(products) + 9) // 10)
-    await callback.message.edit_text(
-        _breadcrumb(sub_id, f" (Стор. 1/{total_pages}):"),
-        reply_markup=products_kb(products, 0, sub_id, parent_callback),
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("page_"))
-async def paginate_products(callback: CallbackQuery):
-    """Пагінація товарів."""
-    parts = callback.data.split("_")
-    category_id = int(parts[1])
-    page = int(parts[2])
-
-    # Знайти назву та parent
-    name = str(category_id)
-    parent_callback = "back_categories"
-    for root_id, subs in SUBCATEGORIES.items():
-        if category_id in subs:
-            name = subs[category_id]
-            parent_callback = f"root_{root_id}"
-            break
-    for parent_id, l3_subs in SUBCATEGORIES_L3.items():
-        if category_id in l3_subs:
-            name = l3_subs[category_id]
-            parent_callback = f"sub_{parent_id}"
-            break
 
     products = [
         p for p in poster_cache.get_products_by_category(category_id)
         if p.get("stock", 0) > 0
     ]
-    total_pages = max(1, (len(products) + 9) // 10)
 
+    # Список з "Інше" повертає на екран самої категорії, інші — на рівень вище
+    if stocked_children(category_id):
+        back = category_callback(category_id)
+    else:
+        back = category_callback(poster_cache.categories.parent(category_id))
+
+    if not products:
+        await callback.message.edit_text(
+            _breadcrumb(category_id) + "\n\nТоварів не знайдено.",
+            reply_markup=products_kb([], 0, category_id, back),
+        )
+        await callback.answer()
+        return
+
+    total_pages = (len(products) + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE
+    page = min(page, total_pages - 1)
     await callback.message.edit_text(
         _breadcrumb(category_id, f" (Стор. {page + 1}/{total_pages}):"),
-        reply_markup=products_kb(products, page, category_id, parent_callback),
+        reply_markup=products_kb(products, page, category_id, back),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("root_") | F.data.startswith("sub_"))
+async def open_category(callback: CallbackQuery):
+    """Відкрити категорію: підкатегорії, а якщо їх з наявністю нема — товари."""
+    category_id = int(callback.data.split("_")[1])
+    poster_cache.ensure_cache()
+
+    if not poster_cache.categories.exists(category_id):
+        await _show_missing_category(callback)
+        return
+
+    keyboard = category_kb(category_id)
+    if keyboard is None:
+        await _show_products(callback, category_id, 0)
+        return
+
+    await callback.message.edit_text(
+        _breadcrumb(category_id) + "\nОберіть підкатегорію:",
+        reply_markup=keyboard,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("other_"))
+async def show_other_products(callback: CallbackQuery):
+    """Кнопка "🗂 Інше": товари прямо в категорії, яка має підкатегорії."""
+    await _show_products(callback, int(callback.data.split("_")[1]), 0)
+
+
+@router.callback_query(F.data.startswith("page_"))
+async def paginate_products(callback: CallbackQuery):
+    """Пагінація товарів."""
+    _, category_id, page = callback.data.split("_")
+    await _show_products(callback, int(category_id), int(page))
 
 
 @router.callback_query(F.data.startswith("prod_"))
@@ -204,6 +154,15 @@ async def show_product(callback: CallbackQuery):
         await callback.answer("Товар не знайдено", show_alert=True)
         return
 
+    # Категорії з кнопки може вже не бути — тоді беремо поточну категорію товару
+    effective_cat = (
+        cat_id if poster_cache.categories.exists(cat_id)
+        else int(product["category_id"])
+    )
+    if not poster_cache.categories.exists(effective_cat):
+        await _show_missing_category(callback)
+        return
+
     # Product with modifications
     if product.get("has_modifications"):
         if product.get("stock", 0) <= 0:
@@ -217,7 +176,6 @@ async def show_product(callback: CallbackQuery):
         if not mods:
             await callback.answer("Немає в наявності", show_alert=True)
             return
-        effective_cat = cat_id or int(product["category_id"])
         await callback.message.edit_text(
             _product_breadcrumb(effective_cat, product["name"]) + "\nОберіть варіант:",
             reply_markup=modifications_kb(
@@ -234,7 +192,6 @@ async def show_product(callback: CallbackQuery):
 
     # Regular product — in stock
     stock_val = product.get("stock", 0)
-    effective_cat = cat_id or int(product["category_id"])
 
     text = (
         _product_breadcrumb(effective_cat, product["name"])

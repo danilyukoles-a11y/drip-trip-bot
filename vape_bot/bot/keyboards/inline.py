@@ -2,30 +2,32 @@
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from vape_bot.config.settings import (
-    PRODUCTS_PER_PAGE,
-    ROOT_CATEGORIES,
-    SUBCATEGORIES,
-    SUBCATEGORIES_L3,
-)
+from vape_bot.config.settings import PRODUCTS_PER_PAGE
+from vape_bot.services.category_tree import ROOT_ID
 from vape_bot.services.poster import poster_cache
 
 
-def _sub_has_in_stock(sub_id: int) -> bool:
-    """L2 категорія: товари напряму або через L3 підкатегорії."""
-    if poster_cache.has_in_stock(sub_id):
-        return True
-    for l3_id in SUBCATEGORIES_L3.get(sub_id, {}):
-        if poster_cache.has_in_stock(l3_id):
-            return True
-    return False
+def stocked_children(category_id: int) -> list[int]:
+    """Підкатегорії, в гілці яких є товар у наявності (порядок з Poster)."""
+    return [
+        child for child in poster_cache.categories.children(category_id)
+        if poster_cache.branch_in_stock(child)
+    ]
 
 
-def _root_has_in_stock(root_id: int) -> bool:
-    """Коренева категорія: хоч одна підкатегорія з товарами, або товар напряму на корені."""
-    if poster_cache.has_in_stock(root_id):
-        return True
-    return any(_sub_has_in_stock(sub_id) for sub_id in SUBCATEGORIES.get(root_id, {}))
+def category_callback(category_id: int) -> str:
+    """callback_data, що відкриває категорію (ROOT_ID — головне меню)."""
+    if category_id == ROOT_ID:
+        return "back_categories"
+    is_root = poster_cache.categories.parent(category_id) == ROOT_ID
+    return f"{'root' if is_root else 'sub'}_{category_id}"
+
+
+def _category_button(category_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton(
+        text=poster_cache.categories.name(category_id),
+        callback_data=category_callback(category_id),
+    )
 
 
 def categories_kb() -> InlineKeyboardMarkup:
@@ -34,46 +36,25 @@ def categories_kb() -> InlineKeyboardMarkup:
     Якщо кеш застарів, запускає фонове оновлення: меню будується зі старої копії.
     """
     poster_cache.ensure_cache()
-    buttons = []
-    for cat_id, name in ROOT_CATEGORIES.items():
-        if _root_has_in_stock(cat_id):
-            buttons.append([InlineKeyboardButton(text=name, callback_data=f"root_{cat_id}")])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[_category_button(c)] for c in stocked_children(ROOT_ID)]
+    )
 
 
-def subcategories_kb(root_id: int) -> InlineKeyboardMarkup:
-    """Підкатегорії (бренди) — тільки з товарами в наявності.
+def category_kb(category_id: int) -> InlineKeyboardMarkup | None:
+    """Екран категорії з підкатегоріями. None — показувати одразу товари.
 
-    Якщо є товари, прив'язані в Poster напряму до кореневої категорії
-    (без підкатегорії-бренду), додається кнопка "🗂 Інше", що веде на
-    той самий обробник sub_ (show_products), бо кеш вже містить ці
-    товари під ключем кореневої категорії.
+    "🗂 Інше" — товари, прив'язані в Poster прямо до цієї категорії.
     """
-    subs = SUBCATEGORIES.get(root_id, {})
-    buttons = []
-    for sub_id, name in subs.items():
-        if _sub_has_in_stock(sub_id):
-            buttons.append([InlineKeyboardButton(text=name, callback_data=f"sub_{sub_id}")])
-    if poster_cache.has_in_stock(root_id):
-        buttons.append([InlineKeyboardButton(text="🗂 Інше", callback_data=f"sub_{root_id}")])
-    buttons.append([InlineKeyboardButton(text="⬅️ Назад до категорій", callback_data="back_categories")])
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
-def subcategories_l3_kb(parent_id: int) -> InlineKeyboardMarkup | None:
-    """Підкатегорії 3-го рівня — тільки з товарами в наявності."""
-    l3 = SUBCATEGORIES_L3.get(parent_id)
-    if not l3:
+    children = stocked_children(category_id)
+    if not children:
         return None
-    buttons = []
-    for sub_id, name in l3.items():
-        if poster_cache.has_in_stock(sub_id):
-            buttons.append([InlineKeyboardButton(text=name, callback_data=f"sub_{sub_id}")])
-    # Знайти батьківську кореневу для кнопки "назад"
-    for root_id, subs in SUBCATEGORIES.items():
-        if parent_id in subs:
-            buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"root_{root_id}")])
-            break
+    buttons = [[_category_button(c)] for c in children]
+    if poster_cache.has_in_stock(category_id):
+        buttons.append([InlineKeyboardButton(text="🗂 Інше", callback_data=f"other_{category_id}")])
+    parent_id = poster_cache.categories.parent(category_id)
+    back_text = "⬅️ Назад до категорій" if parent_id == ROOT_ID else "⬅️ Назад"
+    buttons.append([InlineKeyboardButton(text=back_text, callback_data=category_callback(parent_id))])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 

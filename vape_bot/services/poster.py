@@ -12,9 +12,8 @@ from vape_bot.config.settings import (
     POSTER_API_URL,
     POSTER_TOKEN,
     STORAGE_ID,
-    SUBCATEGORIES,
-    SUBCATEGORIES_L3,
 )
+from vape_bot.services.category_tree import ROOT_ID, CategoryTree
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +23,7 @@ class PosterCache:
 
     def __init__(self):
         self._products: dict[str, list[dict]] = {}  # category_id → products
+        self.categories = CategoryTree([])
         self._last_update: datetime | None = None
         self._refreshing: bool = False
 
@@ -60,6 +60,14 @@ class PosterCache:
             item["ingredient_id"]: float(item["ingredient_left"])
             for item in items
         }
+
+    def _fetch_categories(self) -> CategoryTree:
+        """Завантажити дерево категорій. Без жодної кореневої — помилка."""
+        data = self._api_get("menu.getCategories")
+        tree = CategoryTree(data.get("response") or [])
+        if not tree.children(ROOT_ID):
+            raise RuntimeError("Categories response is empty")
+        return tree
 
     def _fetch_modifications(
         self,
@@ -122,10 +130,14 @@ class PosterCache:
 
             time.sleep(0.1)
 
-    def _fetch_all_products(self) -> None:
-        """Завантажити всі товари, залишки та модифікації."""
+    def _build_snapshot(self) -> tuple[dict[str, list[dict]], CategoryTree]:
+        """Зібрати новий знімок: товари (з залишками й модифікаціями) і категорії.
+
+        Стан кешу не змінює — це робить _apply_snapshot.
+        """
         # 1. Fetch stock map
         stock_map = self._fetch_stock_map()
+        categories = self._fetch_categories()
 
         # 2. Fetch all products
         data = self._api_get("menu.getProducts")
@@ -166,7 +178,17 @@ class PosterCache:
         # 3. Fetch modifications for parent products
         self._fetch_modifications(parent_products, stock_map, cache)
 
-        self._products = cache
+        return cache, categories
+
+    def _apply_snapshot(
+        self, snapshot: tuple[dict[str, list[dict]], CategoryTree]
+    ) -> None:
+        """Замінити знімок.
+
+        Викликається в потоці event loop: хендлер між await бачить товари
+        й категорії з одного знімка.
+        """
+        self._products, self.categories = snapshot
         self._last_update = datetime.now()
 
     def ensure_cache(self) -> None:
@@ -177,7 +199,7 @@ class PosterCache:
                 loop.create_task(self._refresh_in_background())
             except RuntimeError:
                 # No event loop — sync context (tests, scripts)
-                self._fetch_all_products()
+                self._apply_snapshot(self._build_snapshot())
 
     async def _refresh_in_background(self) -> None:
         """Оновити кеш у фоновому потоці, не блокуючи event loop."""
@@ -186,7 +208,7 @@ class PosterCache:
         self._refreshing = True
         try:
             logger.info("Background cache refresh started...")
-            await asyncio.to_thread(self._fetch_all_products)
+            self._apply_snapshot(await asyncio.to_thread(self._build_snapshot))
             logger.info("Background cache refresh done")
         except Exception:
             logger.exception("Background cache refresh failed")
@@ -196,7 +218,7 @@ class PosterCache:
     async def preload(self) -> None:
         """Pre-load кешу при старті бота. Викликати перед polling."""
         logger.info("Pre-loading product cache...")
-        await asyncio.to_thread(self._fetch_all_products)
+        self._apply_snapshot(await asyncio.to_thread(self._build_snapshot))
         logger.info(
             "Cache loaded: %d products",
             sum(len(v) for v in self._products.values()),
@@ -223,16 +245,12 @@ class PosterCache:
                     return p
         return None
 
-    def get_all_category_ids(self, root_category_id: int) -> list[int]:
-        """Отримати всі підкатегорії (включно з L3) для кореневої категорії."""
-        ids = []
-        subs = SUBCATEGORIES.get(root_category_id, {})
-        for sub_id in subs:
-            ids.append(sub_id)
-            # L3 підкатегорії
-            l3 = SUBCATEGORIES_L3.get(sub_id, {})
-            ids.extend(l3.keys())
-        return ids
+    def branch_in_stock(self, category_id: int) -> bool:
+        """Чи є товар у наявності в категорії або будь-де глибше."""
+        return self.has_in_stock(category_id) or any(
+            self.branch_in_stock(child)
+            for child in self.categories.children(category_id)
+        )
 
     def get_product_modifications(self, product_id: str) -> list[dict]:
         """Отримати модифікації товару з кешу."""

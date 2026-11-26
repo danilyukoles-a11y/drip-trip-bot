@@ -44,6 +44,7 @@ ROOT_CATEGORIES = {
     37: "SHISHA",
     48: "Тютюн Вугілля Мундштуки",
     49: "Кальяни | Аксесуари",
+    50: "Power Bank",
 }
 
 SUBCATEGORIES = {
@@ -88,6 +89,7 @@ SUBCATEGORIES = {
         43: "Troublemaker",
         45: "InBottle(органіка)",
         47: "ElfliQ",
+        51: "Lucky org",
     },
     # SHISHA (id:37)
     37: {

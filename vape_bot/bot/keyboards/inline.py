@@ -29,7 +29,11 @@ def _root_has_in_stock(root_id: int) -> bool:
 
 
 def categories_kb() -> InlineKeyboardMarkup:
-    """Кореневі категорії — тільки з товарами в наявності."""
+    """Кореневі категорії — тільки з товарами в наявності.
+
+    Якщо кеш застарів, запускає фонове оновлення: меню будується зі старої копії.
+    """
+    poster_cache.ensure_cache()
     buttons = []
     for cat_id, name in ROOT_CATEGORIES.items():
         if _root_has_in_stock(cat_id):

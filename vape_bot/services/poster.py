@@ -41,20 +41,25 @@ class PosterCache:
         return resp.json()
 
     def _fetch_stock_map(self) -> dict[str, float]:
-        """Завантажити залишки зі складу. Повертає {ingredient_id: кількість}."""
+        """Завантажити залишки зі складу. Повертає {ingredient_id: кількість}.
+
+        Без залишків кеш не оновлюється: інакше всі товари стали б "відсутніми".
+        """
         try:
             data = self._api_get(
                 "storage.getStorageLeftovers",
                 {"storage_id": STORAGE_ID},
             )
-            items = data.get("response", [])
-            return {
-                item["ingredient_id"]: float(item["ingredient_left"])
-                for item in items
-            }
-        except Exception:
-            logger.warning("Failed to fetch stock data, all stock will be 0")
-            return {}
+        except Exception as e:
+            # Тільки тип помилки: в тексті httpx-помилки є URL з токеном
+            raise RuntimeError(f"Stock request failed: {type(e).__name__}") from None
+        items = data.get("response")
+        if not items:
+            raise RuntimeError("Stock response is empty")
+        return {
+            item["ingredient_id"]: float(item["ingredient_left"])
+            for item in items
+        }
 
     def _fetch_modifications(
         self,
@@ -124,7 +129,9 @@ class PosterCache:
 
         # 2. Fetch all products
         data = self._api_get("menu.getProducts")
-        raw_products = data.get("response", [])
+        raw_products = data.get("response")
+        if not raw_products:
+            raise RuntimeError("Products response is empty")
 
         # Новий кеш збираємо окремо: поки він не готовий, хендлери читають старий
         cache: dict[str, list[dict]] = {}
@@ -162,7 +169,7 @@ class PosterCache:
         self._products = cache
         self._last_update = datetime.now()
 
-    def _ensure_cache(self) -> None:
+    def ensure_cache(self) -> None:
         """Перевірити кеш. Якщо протух — запустити фоновий рефреш (не блокує)."""
         if self._is_expired() and not self._refreshing:
             try:
@@ -197,7 +204,7 @@ class PosterCache:
 
     def get_products_by_category(self, category_id: int) -> list[dict]:
         """Товари по категорії. Автоматично оновлює кеш."""
-        self._ensure_cache()
+        self.ensure_cache()
         return self._products.get(str(category_id), [])
 
     def has_in_stock(self, category_id: int) -> bool:
@@ -209,7 +216,7 @@ class PosterCache:
 
     def get_product_by_id(self, product_id: str) -> dict | None:
         """Знайти товар за ID у кеші."""
-        self._ensure_cache()
+        self.ensure_cache()
         for products in self._products.values():
             for p in products:
                 if p["id"] == product_id:

@@ -10,6 +10,8 @@ from vape_bot.config.settings import TELEGRAM_BOT_TOKEN
 from vape_bot.services.poster import poster_cache
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+# httpx на INFO логує повний URL запиту, а Poster передає токен у query string.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def main():

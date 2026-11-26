@@ -57,7 +57,10 @@ class PosterCache:
             return {}
 
     def _fetch_modifications(
-        self, parent_products: list[dict], stock_map: dict[str, float]
+        self,
+        parent_products: list[dict],
+        stock_map: dict[str, float],
+        cache: dict[str, list[dict]],
     ) -> None:
         """Завантажити модифікації для батьківських товарів (ціна 0)."""
         for product in parent_products:
@@ -101,9 +104,9 @@ class PosterCache:
                 product["stock"] = 1.0 if any_in_stock else 0.0
 
                 cat_id = str(product["category_id"])
-                if cat_id not in self._products:
-                    self._products[cat_id] = []
-                self._products[cat_id].append(product)
+                if cat_id not in cache:
+                    cache[cat_id] = []
+                cache[cat_id].append(product)
 
             except Exception:
                 logger.warning(
@@ -123,7 +126,8 @@ class PosterCache:
         data = self._api_get("menu.getProducts")
         raw_products = data.get("response", [])
 
-        self._products.clear()
+        # Новий кеш збираємо окремо: поки він не готовий, хендлери читають старий
+        cache: dict[str, list[dict]] = {}
         parent_products = []
 
         for p in raw_products:
@@ -148,13 +152,14 @@ class PosterCache:
                 parent_products.append(product)
                 continue
 
-            if cat_id not in self._products:
-                self._products[cat_id] = []
-            self._products[cat_id].append(product)
+            if cat_id not in cache:
+                cache[cat_id] = []
+            cache[cat_id].append(product)
 
         # 3. Fetch modifications for parent products
-        self._fetch_modifications(parent_products, stock_map)
+        self._fetch_modifications(parent_products, stock_map, cache)
 
+        self._products = cache
         self._last_update = datetime.now()
 
     def _ensure_cache(self) -> None:
